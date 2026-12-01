@@ -1,5 +1,10 @@
 export type AccountRole = 'app_admin' | 'department_admin' | 'sec' | 'supervisor';
 
+/** Named SEC inspection is restricted to supervisors and existing app administrators. */
+export function canInspectSEC(role: AccountRole) {
+  return role === 'supervisor' || role === 'app_admin';
+}
+
 export function isAdminRole(role: AccountRole) {
   return role === 'app_admin' || role === 'department_admin';
 }

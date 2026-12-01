@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {isAdminRole,supervisorRouteAllowed} from '../src/access.ts';
+import {isAdminRole,canInspectSEC,supervisorRouteAllowed} from '../src/access.ts';
+
+test('named SEC inspection reuses existing app-admin scope without broadening department or SEC roles',()=>{
+ assert(canInspectSEC('app_admin'));assert(canInspectSEC('supervisor'));
+ assert.equal(canInspectSEC('department_admin'),false);assert.equal(canInspectSEC('sec'),false);
+});
 
 test('supervisors and SECs never pass the administrator role guard',()=>{
  assert.equal(isAdminRole('supervisor'),false);assert.equal(isAdminRole('sec'),false);

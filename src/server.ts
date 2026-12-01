@@ -11,7 +11,7 @@ import {correctedWeeklyScope} from './weeklyScope.ts';
 import {activeAssignments,activeAssignmentRows,selectedAssignment} from './assignmentScope.ts';
 import {ownPremiumHistory} from './premiumHistory.ts';
 import { secPresentation, type PresentationSettings } from './presentation.ts';
-import { isAdminRole, supervisorRouteAllowed, type AccountRole } from './access.ts';
+import { isAdminRole, canInspectSEC, supervisorRouteAllowed, type AccountRole } from './access.ts';
 import { supervisorGroup, type GroupSource } from './supervisorGroup.ts';
 import { closingMappings, detectClosingGroup, excelMonth } from '../shared/closingImport.ts';
 import type { SourceColumnMapping, AdminMetric } from '../shared/admin.ts';
@@ -136,17 +136,17 @@ const server=createServer(async(req,res)=>{
   if(s.profile.role==='supervisor'&&!supervisorRouteAllowed(route,method))throw new APIError(403,'Der Supervisorzugang ist ausschließlich zum Ansehen freigegeben.','READ_ONLY');
   if(route==='/notice'&&method==='POST'){const b=await json(req);const{error}=await s.db.rpc('sec_ack_notice',{p_version:b.version});failDB(error);send(res,200,{ok:true});return;}
   if(route==='/supervisor/people'&&method==='GET'){
-   if(s.profile.role!=='supervisor')throw new APIError(403,'Supervisorzugang erforderlich.','FORBIDDEN');
+   if(!canInspectSEC(s.profile.role))throw new APIError(403,'Supervisorzugang erforderlich.','FORBIDDEN');
    const{data,error}=await s.db.rpc('sec_supervisor_directory');failDB(error);send(res,200,{people:data});return;
   }
   const groupMatch=route.match(/^\/supervisor\/groups\/(HE|DA|IM|LH|ST)$/);
   if(groupMatch&&method==='GET'){
-   if(s.profile.role!=='supervisor')throw new APIError(403,'Supervisorzugang erforderlich.','FORBIDDEN');
+   if(!canInspectSEC(s.profile.role))throw new APIError(403,'Supervisorzugang erforderlich.','FORBIDDEN');
    const{data,error}=await s.db.rpc('sec_supervisor_group_source',{p_department:groupMatch[1]});failDB(error);
    send(res,200,supervisorGroup(data as GroupSource,groupMatch[1] as Parameters<typeof supervisorGroup>[1],today()));return;
   }
   if(route==='/dashboard'&&method==='GET'){
-   if(s.profile.role==='supervisor'){
+   if(canInspectSEC(s.profile.role)){
     if(url.searchParams.has('testMonth')||url.searchParams.has('testDay'))throw new APIError(403,'Prüfstände sind für diesen Zugang nicht freigegeben.','FORBIDDEN');
     const assignment=url.searchParams.get('assignment');
     if(assignment&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(assignment))throw new APIError(400,'Ungültige SEC-Auswahl.');
