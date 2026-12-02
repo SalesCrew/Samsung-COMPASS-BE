@@ -86,7 +86,11 @@ function context(input:Record<string,unknown>):ImportContext{
  return ctx;
 }
 async function configFor(s:Session,ctx:ImportContext,configId?:unknown){
- let q=s.db.from('sec_config_versions').select('*').eq('department_id',ctx.group).eq('setting',ctx.setting).lte('effective_from',ctx.asOf).order('effective_from',{ascending:false}).order('version',{ascending:false}).limit(1);
+ const firstDay=ctx.month+'-01';
+ const year=Number(ctx.month.slice(0,4)),month=Number(ctx.month.slice(5,7));
+ const lastDay=new Date(Date.UTC(year,month,0)).toISOString().slice(0,10);
+ const configurationDay=ctx.asOf<firstDay?firstDay:ctx.asOf>lastDay?lastDay:ctx.asOf;
+ let q=s.db.from('sec_config_versions').select('*').eq('department_id',ctx.group).eq('setting',ctx.setting).lte('effective_from',configurationDay).order('effective_from',{ascending:false}).order('version',{ascending:false}).limit(1);
  if(typeof configId==='string'&&configId)q=q.eq('id',configId);
  const{data,error}=await q;failDB(error);const config=data?.[0];
  if(configId&&!config)throw new APIError(400,'Die Konfiguration passt nicht zu Bereich, Zuordnung und Monat.');

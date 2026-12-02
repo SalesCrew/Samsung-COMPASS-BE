@@ -1,8 +1,32 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {sourceTargetPeriod,sourceCampaignMonth,validateContext,validateWeekly} from '../src/imports.ts';
+import {sourceTargetPeriod,sourceCampaignMonth,sourcePeriod,validateContext,validateWeekly} from '../src/imports.ts';
 import {supervisorGroup} from '../src/supervisorGroup.ts';
 const period={from:'2026-09-28',through:'2026-11-01'},v=value=>({kind:'value',value});
 const ctx={group:'IM',setting:'full',month:'2026-10',asOf:'2026-10-15',phase:'WEEKLY_PROGRESS',configurationVersion:'source',targetPeriod:period,metrics:[{id:'units',label:'Units',unit:'Stück',weight:100,active:true,dataset:'sellout',block:'IM'}]};
+test('a tracker preserves the Excel campaign month and checked EDI end across month and year boundaries',()=>{
+ const mappings=[['A','person.name','text'],['B','assignment.market','text'],['C','units.target','number']].map(([column,field,dataType])=>({column,field,dataType,sourceLabel:field,required:false,dataset:'sellout'}));
+ const tracker=(campaign,edi)=>({name:'Weekly',headerRow:8,columns:mappings.map(m=>({key:m.column,label:m.sourceLabel})),allRows:[
+  {row:2,cells:{A:v('IM SEC Monthly '+campaign)}},
+  {row:4,cells:{A:v('Date'),B:v('30.11.2026 - 03.01.2027')}},
+  ...(edi?[{row:7,cells:{A:v('EDI Data period'),B:v(edi)}}]:[]),
+ ],data:[{row:9,cells:{A:v('Synthetic SEC'),B:v('Synthetic Market'),C:v(50)}}]});
+ const dec={...ctx,month:'2026-12',asOf:'2026-11-30',phase:'TARGET_INITIALIZATION',targetPeriod:undefined};
+ const sheet=tracker('202612','30.11.2026 - 30.11.2026');
+ assert.equal(sourceCampaignMonth(sheet),'2026-12');
+ assert.equal(sourcePeriod(sheet).asOf,'2026-11-30');
+ assert.doesNotThrow(()=>validateContext(dec));
+ const validated=validateWeekly(sheet,mappings,dec);
+ assert.deepEqual(validated.issues,[]);
+ assert.equal(validated.records[0].normalized.month,'2026-12');
+ assert.equal(validated.records[0].normalized.metrics[0].actual,null);
+ assert.ok(validateWeekly(sheet,mappings,{...dec,asOf:'2026-12-01'}).issues.some(i=>/Enddatum.*EDI Data period/.test(i.message)));
+ assert.ok(validateWeekly(tracker('202612',null),mappings,dec).issues.some(i=>/braucht die Datei/.test(i.message)));
+ assert.throws(()=>validateContext({...dec,phase:'MONTH_FINALIZATION'}),/Monatsabschluss/);
+ assert.throws(()=>validateContext({...dec,asOf:'2026-11-24'}),/außerhalb/);
+ const jan={...dec,month:'2027-01',asOf:'2026-12-28'};
+ assert.doesNotThrow(()=>validateContext(jan));
+ assert.deepEqual(validateWeekly(tracker('202701','28.12.2026 - 28.12.2026'),mappings,jan).issues,[]);
+});
 test('target metadata is validated and retained without altering signed source values',()=>{
  assert.doesNotThrow(()=>validateContext(ctx));
  assert.doesNotThrow(()=>validateContext({...ctx,targetPeriod:{from:'2027-01-01',through:'2027-01-02'}}));

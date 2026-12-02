@@ -4,7 +4,8 @@ import { groupMetricBlocks, type DASetting, type MetricDefinition, type SECGroup
 import { closingDefinitions, closingMappingError, prepareClosing, type ClosingRecord, type ImportedCell } from '../shared/closingImport.ts';
 import type { AdminMetric, ExcelCell, ImportPhase, SourceColumnMapping } from '../shared/admin.ts';
 import type { ServerSheet } from './workbook.ts';
-import {readTargetPeriod,targetPeriodFromTitle,type TargetPeriod} from '../shared/targetPeriod.ts';
+import {readTargetPeriod,targetPeriodFromTitle,validISODate,type TargetPeriod} from '../shared/targetPeriod.ts';
+import {weeklyStandInMonth} from '../shared/weeklyStandDate.ts';
 
 export type Group = SECGroup['id'];
 export type NormalizedRow = { row:number;externalId:string;name:string;market:string;sourceShopId:string|null;fields:Record<string,ImportedCell>;normalized:Record<string,unknown> };
@@ -21,12 +22,16 @@ export function sourceTargetPeriod(sheet:ServerSheet){
  const periods=titles.map(targetPeriodFromTitle).filter((p):p is TargetPeriod=>p!==null);
  return periods.length&&periods.every(p=>p.from===periods[0].from&&p.through===periods[0].through)?periods[0]:null;
 }
-export function sourcePeriod(sheet:ServerSheet){
+export function sourcePeriod(sheet:ServerSheet, ediOnly=false){
   const rows=sheet.allRows.filter(r=>r.row<(sheet.headerRow??1));
   const edi=rows.find(r=>Object.values(r.cells).some(c=>/EDI\s*Data\s*period/i.test(String(c.value??''))));
+  if(ediOnly&&!edi)return null;
   const header=(edi?[edi]:rows).flatMap(r=>Object.values(r.cells).map(c=>String(c.value??''))).join(' ');
   const match=header.match(/(\d{2})\.(\d{2})\.(\d{4})\s*[-–]\s*(\d{2})\.(\d{2})\.(\d{4})/);
-  return match?{from:match[3]+'-'+match[2]+'-'+match[1],asOf:match[6]+'-'+match[5]+'-'+match[4],month:match[6]+'-'+match[5]}:null;
+  if(!match)return null;
+  const from=match[3]+'-'+match[2]+'-'+match[1];
+  const asOf=match[6]+'-'+match[5]+'-'+match[4];
+  return validISODate(from)&&validISODate(asOf)&&from<=asOf?{from,asOf,month:asOf.slice(0,7)}:null;
 }
 const text=(cell:ExcelCell|undefined)=>cell?.kind==='value'?String(cell.value??'').trim():'';
 const numeric=(cell:ExcelCell|undefined)=>cell?.kind==='value'&&typeof cell.value==='number'&&Number.isFinite(cell.value)?cell.value:null;
@@ -126,7 +131,9 @@ export function validateWeekly(sheet:ServerSheet,mappings:SourceColumnMapping[],
   const period=sourcePeriod(sheet);
   const campaignMonth=sourceCampaignMonth(sheet);
   if(campaignMonth?campaignMonth!==ctx.month:period&&(!period.from.startsWith(ctx.month)||period.month!==ctx.month))issues.push({row:0,column:'',message:'Der gewählte Monat passt nicht zum Kampagnenmonat bzw. EDI-Zeitraum der Datei.'});
-  if(period&&period.asOf!==ctx.asOf)issues.push({row:0,column:'',message:'Der Datenstand muss dem Ende des EDI-Zeitraums entsprechen.'});
+  const crossMonth=ctx.asOf.slice(0,7)!==ctx.month;
+  if(crossMonth&&(!campaignMonth||!sourcePeriod(sheet,true)))issues.push({row:0,column:'',message:'Für einen monatsübergreifenden Datenstand braucht die Datei einen Kampagnenmonat und die Zeile „EDI Data period“.'});
+  else if(period&&period.asOf!==ctx.asOf)issues.push({row:0,column:'',message:'Der Datenstand muss dem Enddatum in „EDI Data period“ entsprechen.'});
   for(const r of sheet.data??[]){
     const fields:Record<string,ImportedCell>={};
     for(const m of safe)fields[m.field]={...convert(r.cells[m.column]??{kind:'blank',value:null},m.dataType),sourceColumn:m.column};
@@ -156,7 +163,8 @@ export function validateWeekly(sheet:ServerSheet,mappings:SourceColumnMapping[],
 export function validateContext(ctx:ImportContext){
   if(ctx.targetPeriod!==undefined&&(ctx.phase==='MONTH_FINALIZATION'||!readTargetPeriod(ctx.targetPeriod)))throw new Error('Zielzeitraum ungültig. Wähle bei Wochenständen zwei gültige Daten; bis darf nicht vor von liegen. Der Zeitraum ist ein optionaler Hinweis.');
   if(!['HE','DA','IM','LH','ST'].includes(ctx.group)||!['full','laundry-ref','vc'].includes(ctx.setting))throw new Error('Ungültige Zuordnung.');
-  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(ctx.month)||!/^\d{4}-\d{2}-\d{2}$/.test(ctx.asOf)||!ctx.asOf.startsWith(ctx.month))throw new Error('Ungültiger Berichtsmonat oder Datenstand.');
-  const date=new Date(ctx.asOf+'T12:00:00Z');if(!Number.isFinite(date.valueOf())||date.toISOString().slice(0,10)!==ctx.asOf)throw new Error('Ungültiger Datenstichtag.');
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(ctx.month)||!validISODate(ctx.asOf))throw new Error('Ungültiger Berichtsmonat oder Datenstand.');
+  if(ctx.phase==='MONTH_FINALIZATION'&&ctx.asOf.slice(0,7)!==ctx.month)throw new Error('Beim Monatsabschluss muss der Datenstand im Berichtsmonat liegen.');
+  if(ctx.phase!=='MONTH_FINALIZATION'&&!weeklyStandInMonth(ctx.month,ctx.asOf))throw new Error('Der Datenstand liegt außerhalb der Wochen des Berichtsmonats.');
 }
 
