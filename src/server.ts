@@ -12,6 +12,7 @@ import {activeAssignments,activeAssignmentRows,selectedAssignment} from './assig
 import {ownPremiumHistory} from './premiumHistory.ts';
 import { secPresentation, type PresentationSettings } from './presentation.ts';
 import { isAdminRole, canInspectSEC, supervisorRouteAllowed, type AccountRole } from './access.ts';
+import { recoveryWindowOpen, validNewPassword } from './recovery.ts';
 import { supervisorGroup, type GroupSource } from './supervisorGroup.ts';
 import { closingMappings, detectClosingGroup, excelMonth } from '../shared/closingImport.ts';
 import type { SourceColumnMapping, AdminMetric } from '../shared/admin.ts';
@@ -120,6 +121,17 @@ const server=createServer(async(req,res)=>{
   if(route==='/me'&&method==='GET'){send(res,200,{profile:s.profile,calendarDay:today(),...status.data});return;}
   if(route==='/auth/logout'&&method==='POST'){const{error}=await authAdmin.auth.admin.signOut(s.token,'local');if(error)throw new APIError(400,'Abmelden fehlgeschlagen.');send(res,200,{ok:true});return;}
   if(status.data?.mfaRequired)throw new APIError(403,'Bitte den zweiten Faktor bestätigen.','MFA_REQUIRED');
+  if(route==='/auth/recovery-password'&&method==='POST'){
+   // Passwort vergessen: the session comes from the e-mailed one-time link, so the current password is not asked.
+   if(!recoveryWindowOpen(s.token))throw new APIError(403,'Der Link zum Zurücksetzen ist abgelaufen. Bitte fordere auf der Anmeldeseite einen neuen an.','RECOVERY_EXPIRED');
+   const b=await json(req);if(!validNewPassword(b.newPassword))throw new APIError(400,'Das neue Passwort muss 12–128 Zeichen haben.');
+   const changed=await authAdmin.auth.admin.updateUserById(s.profile.user_id,{password:b.newPassword});
+   if(changed.error)throw new APIError(400,changed.error.code==='weak_password'?'Bitte wähle ein sichereres Passwort.':'Passwort konnte nicht geändert werden.');
+   const result=await authAdmin.from('sec_accounts').update({must_change_password:false,updated_at:new Date().toISOString()}).eq('user_id',s.profile.user_id);failDB(result.error);
+   const audit=await authAdmin.from('sec_audit_events').insert({actor_id:s.profile.user_id,department_id:null,action:'account.password_recovered',resource_type:'account',resource_id:s.profile.user_id,details:{}});failDB(audit.error);
+   await authAdmin.auth.admin.signOut(s.token,'global');
+   send(res,200,{ok:true,signInAgain:true});return;
+  }
   if((route==='/auth/password'||route==='/admin/password')&&method==='POST'){
    if(route==='/admin/password')admin(s);
    const b=await json(req);if(typeof b.currentPassword!=='string'||typeof b.newPassword!=='string'||b.newPassword.length<12||b.newPassword.length>128)throw new APIError(400,'Das neue Passwort muss 12–128 Zeichen haben.');

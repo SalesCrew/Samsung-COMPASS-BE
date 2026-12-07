@@ -12,6 +12,16 @@ Deploy this repository from its root with the included Dockerfile. Set `HOST=0.0
 
 Keep the secret key in Railway environment variables only. Normal business queries carry the caller's JWT and use database RLS. Existing SQL migrations in `supabase/migrations` are already applied to the SEC database; deployments do not automatically rerun or reset them.
 
+## Passwort vergessen
+
+The login page asks Supabase Auth to e-mail a one-time recovery link. The link opens `/passwort-neu` on the frontend with a `token_hash`; the token is only verified when the person submits the new password, so mail scanners that open links cannot use it up. `POST /api/auth/recovery-password` then accepts the new password without the current one, but only for a verified session whose access token records an e-mail one-time code (`amr` `otp`, or `recovery`) from the last 15 minutes, after the usual active-account and MFA checks. It clears `must_change_password`, writes `account.password_recovered` to `sec_audit_events` and revokes all of the account's sessions.
+
+Supabase Auth settings this needs (dashboard → Authentication):
+- Site URL: the production frontend origin; the e-mail link is built from it.
+- Redirect URLs: the frontend's `/passwort-neu`.
+- E-mail template "Reset password": `supabase/templates/passwort-vergessen.html` (subject: "Neues Passwort für dein Samsung SEC Dashboard").
+- Custom SMTP: Supabase's built-in sender only delivers to members of the Supabase team, so SECs need a real mailbox as sender.
+
 ## Shared Excel definitions
 
 `shared/` contains the exact frontend domain, workbook and column-mapping definitions needed by this standalone backend. Runtime imports use repository-local paths. When changing the import contract, update and verify the corresponding definitions in both frontend and backend repositories.
