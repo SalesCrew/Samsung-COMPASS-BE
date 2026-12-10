@@ -22,12 +22,13 @@ import {readStaffingPlan,staffingOverview,type StaffingEvidence} from './staffin
 import {withReportComments,type ReportComments} from './reportComments.ts';
 import {readTargetPeriod} from '../shared/targetPeriod.ts';
 import {importPeopleOptions} from './importPeople.ts';
+import {readSalesRace,ownSalesRaces,raceCoverage,raceDepartmentsFor,visibleRaceEnd,currentRaces,type SalesRaceParse,type StoredSalesRace,type OwnSalesRace} from './salesRace.ts';
 
 type Profile={user_id:string;email:string;display_name:string;role:AccountRole;department_ids:string[];person_id:string|null;primary_department:string|null;setting:string;active:boolean;must_change_password:boolean;is_test:boolean};
 type Session={token:string;profile:Profile;db:SupabaseClient};
 class APIError extends Error { status:number;code:string;constructor(status:number,message:string,code='REQUEST_FAILED'){super(message);this.status=status;this.code=code;} }
 const origins=new Set((process.env.FRONTEND_ORIGINS??'http://127.0.0.1:4319,http://localhost:4319').split(',').map(s=>s.trim()));
-const previews=new Map<string,{owner:string;filename:string;hash:string;sheets:ServerSheet[];expires:number}>();
+const previews=new Map<string,{owner:string;filename:string;hash:string;sheets:ServerSheet[];expires:number;salesRace?:SalesRaceParse}>();
 const loginAttempts=new Map<string,{count:number;until:number}>();
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Vienna',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 function send(res:ServerResponse,status:number,data:unknown){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});res.end(JSON.stringify(data));}
@@ -98,6 +99,20 @@ async function configFor(s:Session,ctx:ImportContext,configId?:unknown){
  ctx.configurationVersion=config?.id??'source-'+ctx.group+'-'+ctx.setting+'-v1';
  ctx.metrics=(config?.definition?.metrics??[]) as AdminMetric[];return config;
 }
+/** The viewed assignment was authorized before this call (own assignment or the inspection RPC).
+ * The service role reads all markets of a race; only the viewed market's row is returned.
+ * A missing table or a read error never breaks the dashboard: the block then stays hidden. */
+async function salesRacesFor(assignmentId:string|null|undefined,calendarDay:string):Promise<OwnSalesRace[]>{
+ if(!assignmentId)return[];
+ try{
+  const assignment=await authAdmin.from('sec_assignments').select('department_id,market').eq('id',assignmentId).maybeSingle();
+  if(assignment.error||!assignment.data)return[];
+  const departments=raceDepartmentsFor(String(assignment.data.department_id));if(!departments.length)return[];
+  const{data,error}=await authAdmin.from('sec_sales_races').select('id,department_id,name,race_key,starts_on,ends_on,data_from,as_of,source_updated_at,progress,categories,markets,status,published_at').in('department_id',departments).gte('ends_on',visibleRaceEnd(calendarDay)).lte('starts_on',calendarDay).order('as_of',{ascending:false}).limit(200);
+  if(error){console.error('Sales race read failed',{code:error.code});return[];}
+  return ownSalesRaces((data??[]) as StoredSalesRace[],{department_id:String(assignment.data.department_id),market:String(assignment.data.market)},calendarDay);
+ }catch{return[];}
+}
 const server=createServer(async(req,res)=>{
  const origin=req.headers.origin;
  if(origin&&!origins.has(origin)){send(res,403,{error:'Diese Herkunft ist nicht freigegeben.',code:'ORIGIN_NOT_ALLOWED'});return;}
@@ -164,7 +179,7 @@ const server=createServer(async(req,res)=>{
     if(assignment&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(assignment))throw new APIError(400,'Ungültige SEC-Auswahl.');
     const{data,error}=await s.db.rpc('sec_supervisor_dashboard',{p_assignment:assignment||null});failDB(error);
     const{premiumRows,...dashboard}=data;
-    send(res,200,{...dashboard,reports:await reportComments(s,dashboard.selectedAssignment??null,dashboard.reports),profile:s.profile,readOnly:true,premiumHistory:dashboard.subject?ownPremiumHistory(premiumRows,dashboard.subject.person_id,dashboard.subject.primary_department):[],calendarDay:today()});return;
+    send(res,200,{...dashboard,reports:await reportComments(s,dashboard.selectedAssignment??null,dashboard.reports),salesRaces:await salesRacesFor(dashboard.selectedAssignment,today()),profile:s.profile,readOnly:true,premiumHistory:dashboard.subject?ownPremiumHistory(premiumRows,dashboard.subject.person_id,dashboard.subject.primary_department):[],calendarDay:today()});return;
    }
    const realCalendarDay=today();const testDay=url.searchParams.get('testDay');const testMonth=url.searchParams.get('testMonth')??testDay?.slice(0,7);let calendarDay=realCalendarDay;
    if(s.profile.is_test){
@@ -191,7 +206,7 @@ const server=createServer(async(req,res)=>{
    const viewReports=content?.reports??reports,viewWeekly=content?.weekly??weekly;
    const viewPremiums=content?.premiumRows??dashboardPremiumRows(activeAssignmentRows(premiumRows,assignments) as unknown as Parameters<typeof ownPremiumHistory>[0],historyView.historyScope,selected??'');
    const rankings=Object.fromEntries(await Promise.all([...new Set(viewReports.map(r=>String(r.month)))].map(async month=>{if(historyView.historyScope==='assignment')return[month.slice(0,7),pendingMarketRanking()];const{data,error}=await s.db.rpc('sec_own_rank',{p_assignment:selected,p_month:month});failDB(error);return[month.slice(0,7),data];})));
-   send(res,200,{profile:s.profile,assignments:matching,selectedAssignment:selected,reports:await reportComments(s,selected,viewReports),weekly:viewWeekly,read,...historyView,...(content?{marketLineage:content.marketLineage}:{}),premiumHistory:ownPremiumHistory(viewPremiums as unknown as Parameters<typeof ownPremiumHistory>[0],s.profile.person_id,s.profile.primary_department!),rankings,calendarDay,realCalendarDay,testReplay:calendarDay!==realCalendarDay});return;
+   send(res,200,{profile:s.profile,assignments:matching,selectedAssignment:selected,reports:await reportComments(s,selected,viewReports),weekly:viewWeekly,salesRaces:await salesRacesFor(selected,calendarDay),read,...historyView,...(content?{marketLineage:content.marketLineage}:{}),premiumHistory:ownPremiumHistory(viewPremiums as unknown as Parameters<typeof ownPremiumHistory>[0],s.profile.person_id,s.profile.primary_department!),rankings,calendarDay,realCalendarDay,testReplay:calendarDay!==realCalendarDay});return;
   }
   if(route==='/read'&&method==='POST'){const b=await json(req);if(typeof b.reportId!=='string')throw new APIError(400,'Bericht fehlt.');if(s.profile.is_test){const{data,error}=await s.db.rpc('sec_read_presentation',{p_report:b.reportId});failDB(error);if(data){send(res,200,{ok:true});return;}}const{error}=await s.db.from('sec_read_receipts').upsert({user_id:s.profile.user_id,report_id:b.reportId,read_at:new Date().toISOString()});failDB(error);send(res,200,{ok:true});return;}
   if(route==='/privacy/requests'&&method==='GET'){send(res,200,{requests:await allRows(s.db,'sec_privacy_requests',s.profile.role==='sec'?{user_id:s.profile.user_id}:{},'created_at')});return;}
@@ -295,9 +310,26 @@ const server=createServer(async(req,res)=>{
   if(route==='/admin/audit'&&method==='GET'){send(res,200,{events:await allRows(s.db,'sec_audit_events',{},'created_at')});return;}
   if(route==='/imports/preview'&&method==='POST'){
    const filename=decodeURIComponent(String(req.headers['x-file-name']??''));const bytes=await body(req,30*1024*1024);const sheets=readWorkbook(bytes,filename);
+   const salesRace=readSalesRace(sheets,filename);
    for(const[id,p]of previews)if(p.expires<Date.now())previews.delete(id);
    for(const[id,p]of previews)if(p.owner===s.profile.user_id)previews.delete(id);
    if(previews.size>=10)throw new APIError(429,'Importvorschau ist ausgelastet. Bitte später erneut versuchen.');
+   if(salesRace){
+    // "Type: Sales Race": its own import path. It never becomes a weekly tracker stand.
+    if(salesRace.race)admin(s,salesRace.race.department);else admin(s);
+    if(previews.size>=10)throw new APIError(429,'Importvorschau ist ausgelastet. Bitte später erneut versuchen.');
+    const id=randomUUID(),hash=createHash('sha256').update(bytes).digest('hex');previews.set(id,{owner:s.profile.user_id,filename,hash,sheets:[],salesRace,expires:Date.now()+20*60000});
+    setTimeout(()=>previews.delete(id),20*60000).unref();
+    const issues=[...salesRace.issues];const race=salesRace.race;
+    if(race&&race.asOf>today())issues.push({row:9,column:'B',message:'Der Datenstand liegt in der Zukunft und kann noch nicht veröffentlicht werden.'});
+    if(issues.length!==salesRace.issues.length)previews.get(id)!.salesRace={...salesRace,issues};
+    const assignments=race?activeAssignments(await allRows(s.db,'sec_assignments',{},'created_at')):[];
+    const stored=race?await s.db.from('sec_sales_races').select('as_of,published_at,status,source_hash').eq('department_id',race.department).eq('race_key',race.raceKey).order('as_of',{ascending:false}).order('published_at',{ascending:false}).limit(1):null;
+    const previous=stored&&!stored.error?(stored.data??[])[0]:null;
+    send(res,200,{previewId:id,filename,kind:'sales-race',detectedGroup:race?.department??null,sourceMonths:[],sourceAsOf:race?.asOf??null,sheets:[],preferredSheet:salesRace.sheet,
+     salesRace:{sheet:salesRace.sheet,issues,race,coverage:race?raceCoverage(race,assignments as unknown as {department_id:string;market:string}[]):null,
+      previous:previous?{asOf:previous.as_of,publishedAt:previous.published_at,status:previous.status,sameFile:previous.source_hash===hash}:null}});return;
+   }
    const pivot=sheets.find(v=>v.name.replace(/[\s_-]/g,'').toLowerCase()==='pivotliste');const detected=pivot?detectClosingGroup(filename,pivot):filename.match(/^(HE|HA|DA|IM|LH|ST)\b/i)?.[1].toUpperCase().replace('HA','DA');
    if(detected)admin(s,detected);
    const id=randomUUID();previews.set(id,{owner:s.profile.user_id,filename,hash:createHash('sha256').update(bytes).digest('hex'),sheets,expires:Date.now()+20*60000});
@@ -307,10 +339,31 @@ const server=createServer(async(req,res)=>{
    const sourceMonths=pivot?[...new Set(pivot.data?.map(r=>excelMonth(r.cells[monthColumn]?.value??null,pivot.date1904)).filter(Boolean))].sort():sourceCampaignMonth(sheets[0])?[sourceCampaignMonth(sheets[0])]:period?[period.month]:[];
    send(res,200,{previewId:id,filename,detectedGroup:detected??null,sourceMonths,sourceAsOf:period?.asOf??null,sourceTargetPeriod:pivot?null:sourceTargetPeriod(sheets[0]),sheets:sheets.map(({allRows,data,...v})=>v),preferredSheet:pivot?.name??sheets[0]?.name});return;
   }
+  const raceMatch=route.match(/^\/sales-races\/([0-9a-f-]{36})\/publish$/);
+  if(raceMatch&&method==='POST'){
+   const p=previews.get(raceMatch[1]);
+   if(!p||p.owner!==s.profile.user_id||p.expires<Date.now()||!p.salesRace)throw new APIError(404,'Importvorschau ist abgelaufen. Datei erneut wählen.');
+   const race=p.salesRace.race;if(!race||p.salesRace.issues.length)throw new APIError(400,'Die Sales-Race-Datei enthält Fehler. Zuerst die Hinweise beheben.','IMPORT_INVALID');
+   admin(s,race.department);if(race.asOf>today())throw new APIError(400,'Zukünftige Datenstände können nicht veröffentlicht werden.');
+   const{data,error}=await s.db.rpc('sec_publish_sales_race',{p_race:{...race,filename:p.filename,sourceHash:p.hash}});failDB(error);
+   send(res,200,{salesRace:{id:data.id,department:data.department_id,name:data.name,asOf:data.as_of,publishedAt:data.published_at,status:data.status,markets:race.markets.length}});return;
+  }
+  if(route==='/admin/sales-races'&&method==='GET'){
+   const rows=await allRows(s.db,'sec_sales_races',{},'published_at','id,department_id,name,race_key,starts_on,ends_on,data_from,as_of,source_updated_at,progress,categories,markets,status,published_at,filename');
+   const day=today(),latest=new Map<string,Record<string,unknown>>();
+   for(const row of [...rows].sort((a,b)=>String(b.as_of).localeCompare(String(a.as_of))||String(b.published_at).localeCompare(String(a.published_at))))if(!latest.has(row.department_id+'|'+row.race_key))latest.set(row.department_id+'|'+row.race_key,row);
+   const visible=new Set(currentRaces(rows as unknown as StoredSalesRace[],day).map(r=>r.id));
+   send(res,200,{calendarDay:day,races:[...latest.values()].map(r=>({id:r.id,department:r.department_id,name:r.name,raceKey:r.race_key,startsOn:r.starts_on,endsOn:r.ends_on,asOf:r.as_of,publishedAt:r.published_at,status:r.status,filename:r.filename,markets:(r.markets as unknown[]).length,visible:visible.has(String(r.id))})).sort((a,b)=>String(b.endsOn).localeCompare(String(a.endsOn)))});return;
+  }
+  if(route==='/admin/sales-races/hide'&&method==='POST'){
+   const b=await json(req);if(!['HE','IM'].includes(String(b.department))||typeof b.raceKey!=='string'||!b.raceKey||b.raceKey.length>200)throw new APIError(400,'Sales Race auswählen.');
+   admin(s,String(b.department));const{data,error}=await s.db.rpc('sec_hide_sales_race',{p_department:b.department,p_race_key:b.raceKey});failDB(error);send(res,200,{hidden:data});return;
+  }
   const importMatch=route.match(/^\/imports\/([0-9a-f-]{36})\/(validate|stage)$/);
   if(importMatch&&method==='POST'){
    const b=await json(req);const p=previews.get(importMatch[1]);
    if(!p||p.owner!==s.profile.user_id||p.expires<Date.now())throw new APIError(404,'Importvorschau ist abgelaufen. Datei erneut wählen.');
+   if(p.salesRace)throw new APIError(400,'Sales-Race-Dateien werden separat veröffentlicht, nicht als Wochenstand.','SALES_RACE_FILE');
    const ctx=context(b);admin(s,ctx.group);const config=await configFor(s,ctx,b.configId);const sheet=p.sheets.find(v=>v.name===b.sheet);
    if(!sheet)throw new APIError(400,'Arbeitsblatt fehlt.');
    const detected=detectClosingGroup(p.filename,sheet);if(detected&&detected!==ctx.group)throw new APIError(400,'Obergruppe passt nicht zur Datei.');
