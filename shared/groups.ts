@@ -129,8 +129,4 @@ export const MONTHLY_POINTS_RULES = [
   { label: 'Gold', points: 3, sellout: '≥ 95%', softbonus: '≥ 95%' },
 ] as const;
 
-export const ANNUAL_CATEGORY_RULES = [
-  { label: 'SEC', range: '0–20 Punkte' },
-  { label: 'SEC+', range: '21–31 Punkte' },
-  { label: 'SEC Pro', range: 'ab 32 Punkten' },
-] as const;
+// Annual category ranges depend on the month: see secLevelRule / secLevelRanges in annual.ts.

@@ -69,7 +69,7 @@ export function supervisorGroup(source:GroupSource,groupId:SupervisorGroupData['
   const levels={SEC:0,'SEC+':0,'SEC Pro':0,unknown:0};
   if(groupId!=='ST')for(const [i,p]of members.entries()){
    const source=history.get(p.person_id)?.find(h=>h.month===month)?.sourceLevel;
-   const level=rollingPoints[i]!==null?annualCategory(rollingPoints[i]!):source==='SEC'||source==='SEC+'||source==='SEC Pro'?source:null;
+   const level=rollingPoints[i]!==null?annualCategory(rollingPoints[i]!,month):source==='SEC'||source==='SEC+'||source==='SEC Pro'?source:null;
    levels[level??'unknown']++;
   }
   const extraValues=members.map(p=>{const r=ownPremiumHistory(perPerson.get(p.person_id)??[],p.person_id,groupId)[0];return r?.extrasAvailable?r.extras.reduce((n,e)=>n+e.amount,0):null;});

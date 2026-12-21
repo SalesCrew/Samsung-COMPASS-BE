@@ -90,3 +90,15 @@ test('all nonparticipants omit a conditional group block; general missing result
  const m=supervisorGroup(source(['a'],[r]),'HE','2026-11-17').months[0];
  assert.equal(m.qualitative.length,1);assert.equal(m.qualitative[0].label,'softbonus.wissenstest');assert.deepEqual(m.qualitative[0].achievement,{value:null,known:0,total:1});
 });
+
+test('group levels use the limits of their month: 30 points are SEC+ in December 2026 and SEC Pro from January 2027',()=>{
+ const months=end=>{const out=[];let d=new Date(end+'-01T00:00:00Z');for(let i=0;i<12;i++){out.unshift(d.toISOString().slice(0,7));d.setUTCMonth(d.getUTCMonth()-1);}return out;};
+ const levelsFor=(end,calendarDay)=>{
+  const reports=months(end).map(m=>row('a',m));
+  const history=months(end).map((m,i)=>({month:m,points:i<6?3:2,sourceLevel:null}));
+  return supervisorGroup(source(['a'],reports,{pointHistory:[{person_id:'a',history}]}),'IM',calendarDay).months.at(-1);
+ };
+ const december=levelsFor('2026-12','2027-02-10'),january=levelsFor('2027-01','2027-02-10');
+ assert.equal(december.month,'2026-12');assert.equal(december.rolling.points.value,30);assert.deepEqual(december.rolling.levels,{SEC:0,'SEC+':1,'SEC Pro':0,unknown:0});
+ assert.equal(january.month,'2027-01');assert.equal(january.rolling.points.value,30);assert.deepEqual(january.rolling.levels,{SEC:0,'SEC+':0,'SEC Pro':1,unknown:0});
+});
